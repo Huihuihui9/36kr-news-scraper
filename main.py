@@ -74,6 +74,11 @@ from storage import storage
     default=False,
     help='抓取失败时允许使用示例数据兜底（默认关闭）'
 )
+@click.option(
+    '--email',
+    is_flag=True,
+    help='将报告发送至邮箱'
+)
 def main(
     count: int,
     output: str,
@@ -81,7 +86,8 @@ def main(
     no_summary: bool,
     no_save_raw: bool,
     verbose: bool,
-    allow_fallback: bool = False
+    allow_fallback: bool = False,
+    send_email: bool = False
 ):
     """
     36氪新闻AI摘要系统
@@ -144,6 +150,17 @@ def main(
         console.print("\n📁 保存的文件:")
         for file_type, file_path in saved_files.items():
             console.print(f"   • {file_type}: {file_path}")
+
+        # 发送邮件
+        if send_email:
+            from email_sender import send_report
+            md_file = saved_files.get("markdown", "")
+            if md_file:
+                success = send_report(Path(md_file))
+                if success:
+                    print_success(f"报告已发送至邮箱")
+                else:
+                    print_warning("邮件发送失败")
 
         # 显示完成信息
         show_completion(len(news_list), saved_files)
