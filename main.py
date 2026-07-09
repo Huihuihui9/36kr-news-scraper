@@ -5,7 +5,7 @@
 自动抓取36氪新闻，使用AI生成智能摘要
 
 使用方法:
-    python main.py                     # 默认抓取10条新闻
+    python main.py                     # 默认抓取5条新闻
     python main.py --count 20          # 抓取20条新闻
     python main.py --no-summary        # 不生成AI摘要
     python main.py --format json       # 仅输出JSON格式
@@ -35,9 +35,9 @@ from storage import storage
 @click.command()
 @click.option(
     '--count', '-c',
-    default=10,
+    default=5,
     type=int,
-    help='抓取新闻数量 (默认: 10)'
+    help='抓取新闻数量 (默认: 5)'
 )
 @click.option(
     '--output', '-o',

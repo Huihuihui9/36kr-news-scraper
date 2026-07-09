@@ -1,19 +1,20 @@
 """
 AI摘要生成模块
 
-使用Claude API生成新闻摘要
+支持 Claude 和 DeepSeek API 生成新闻摘要
 """
 
+import json
 import logging
-from typing import Optional, List, Dict
-from anthropic import Anthropic
+import re
+from typing import List, Dict
+
 from config import config
-from utils import print_info, print_error
+from utils import print_info
 
 logger = logging.getLogger("36kr-news")
 
-# 摘要提示词模板
-SUMMARY_PROMPT = """你是一位专业的新闻编辑，请对以下新闻内容进行智能摘要。
+SUMMARY_PROMPT_TEMPLATE = """你是一位专业的新闻编辑，请对以下新闻内容进行智能摘要。
 
 要求：
 1. 提取核心信息（谁、什么、何时、何地、为什么）
@@ -29,246 +30,142 @@ SUMMARY_PROMPT = """你是一位专业的新闻编辑，请对以下新闻内容
     "tags": ["标签1", "标签2"]
 }
 
-新闻标题：{title}
+新闻标题：TITLE_PLACEHOLDER
 
 新闻内容：
-{content}
-
-请生成摘要："""
-
-BATCH_SUMMARY_PROMPT = """你是一位专业的新闻编辑，请对以下多条新闻进行批量摘要。
-
-要求：
-1. 为每条新闻生成简洁摘要（100-150字）
-2. 提取每条新闻的2-3个关键要点
-3. 保持客观中立的语调
-
-新闻列表：
-{news_list}
-
-请按以下JSON数组格式输出：
-[
-    {{
-        "index": 1,
-        "summary": "摘要内容",
-        "key_points": ["要点1", "要点2"]
-    }},
-    ...
-]
+CONTENT_PLACEHOLDER
 
 请生成摘要："""
 
 
 class NewsSummarizer:
-    """新闻摘要生成器"""
-
     def __init__(self):
-        """初始化摘要生成器"""
         self.client = None
+        self.provider = config.AI_PROVIDER
+        if self.provider == "deepseek":
+            self._init_deepseek()
+        elif self.provider == "claude":
+            self._init_claude()
+        else:
+            logger.warning(f"未知的AI服务商: {self.provider}")
+
+    def _init_claude(self):
         if config.CLAUDE_API_KEY and config.CLAUDE_API_KEY != "your_api_key_here":
+            from anthropic import Anthropic
             self.client = Anthropic(api_key=config.CLAUDE_API_KEY)
             logger.info("Claude API客户端初始化成功")
         else:
-            logger.warning("未配置Claude API Key，将使用简单摘要")
+            logger.warning("未配置Claude API Key")
 
-    def summarize(self, news: Dict) -> Dict:
-        """
-        为单条新闻生成摘要
+    def _init_deepseek(self):
+        if config.DEEPSEEK_API_KEY and config.DEEPSEEK_API_KEY != "your_api_key_here":
+            self.client = {"api_key": config.DEEPSEEK_API_KEY, "base_url": config.DEEPSEEK_BASE_URL}
+            logger.info("DeepSeek API客户端初始化成功")
+        else:
+            logger.warning("未配置DeepSeek API Key")
 
-        Args:
-            news: 新闻数据字典
+    def _build_prompt(self, title, content):
+        """安全构建提示词（避免花括号冲突）"""
+        prompt = SUMMARY_PROMPT_TEMPLATE
+        prompt = prompt.replace("TITLE_PLACEHOLDER", title)
+        prompt = prompt.replace("CONTENT_PLACEHOLDER", content)
+        return prompt
 
-        Returns:
-            包含摘要的新闻数据
-        """
-        if not self.client:
-            return self._simple_summary(news)
-
+    def _call_deepseek(self, prompt: str):
+        import requests as req
         try:
-            # 准备内容
-            title = news.get("title", "")
-            content = news.get("summary", "") or news.get("content", "")
+            resp = req.post(
+                f"{self.client['base_url']}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {self.client['api_key']}",
+                    "Content-Type": "application/json"
+                },
+                json={
+                    "model": config.DEEPSEEK_MODEL,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "max_tokens": config.MAX_TOKENS,
+                    "temperature": config.TEMPERATURE
+                },
+                timeout=30
+            )
+            resp.raise_for_status()
+            return resp.json()["choices"][0]["message"]["content"]
+        except Exception as e:
+            logger.error(f"DeepSeek API调用失败: {e}")
+            return None
 
-            if not content:
-                logger.warning(f"新闻内容为空: {title}")
-                return self._simple_summary(news)
-
-            # 调用API
-            prompt = SUMMARY_PROMPT.format(title=title, content=content)
-
-            message = self.client.messages.create(
+    def _call_claude(self, prompt: str):
+        try:
+            msg = self.client.messages.create(
                 model=config.CLAUDE_MODEL,
                 max_tokens=config.MAX_TOKENS,
                 temperature=config.TEMPERATURE,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": prompt
-                    }
-                ]
+                messages=[{"role": "user", "content": prompt}]
             )
+            return msg.content[0].text
+        except Exception as e:
+            logger.error(f"Claude API调用失败: {e}")
+            return None
 
-            # 解析响应
-            response_text = message.content[0].text
-            ai_summary = self._parse_response(response_text)
-
-            # 更新新闻数据
+    def summarize(self, news: Dict) -> Dict:
+        if not self.client:
+            return self._simple_summary(news)
+        try:
+            title = news.get("title", "")
+            content = news.get("summary", "") or news.get("content", "")
+            if not content or len(content) < 20:
+                return self._simple_summary(news)
+            prompt = self._build_prompt(title, content)
+            resp_text = None
+            if self.provider == "deepseek":
+                resp_text = self._call_deepseek(prompt)
+            elif self.provider == "claude":
+                resp_text = self._call_claude(prompt)
+            if not resp_text:
+                return self._simple_summary(news)
+            result = self._parse_response(resp_text)
             news.update({
-                "ai_summary": ai_summary.get("summary", ""),
-                "key_points": ai_summary.get("key_points", []),
-                "importance": ai_summary.get("importance", "中"),
-                "tags": ai_summary.get("tags", []),
+                "ai_summary": result.get("summary", ""),
+                "key_points": result.get("key_points", []),
+                "importance": result.get("importance", "中"),
+                "tags": result.get("tags", []),
                 "has_ai_summary": True
             })
-
             logger.info(f"成功生成AI摘要: {title[:30]}...")
             return news
-
         except Exception as e:
             logger.error(f"AI摘要生成失败: {e}")
             return self._simple_summary(news)
 
-    def summarize_batch(self, news_list: List[Dict]) -> List[Dict]:
-        """
-        批量生成摘要
+    def _simple_summary(self, news: Dict) -> Dict:
+        content = news.get("summary", "") or news.get("content", "")
+        simple = content[:200] + "..." if len(content) > 200 else content
+        news.update({
+            "ai_summary": simple, "key_points": [],
+            "importance": "中", "tags": [],
+            "has_ai_summary": False
+        })
+        return news
 
-        Args:
-            news_list: 新闻列表
+    def _parse_response(self, text: str) -> Dict:
+        try:
+            m = re.search(r"\{[\s\S]*\}", text)
+            if m:
+                return json.loads(m.group())
+            return {"summary": text[:300], "key_points": [], "importance": "中", "tags": []}
+        except json.JSONDecodeError:
+            return {"summary": text[:300], "key_points": [], "importance": "中", "tags": []}
 
-        Returns:
-            包含摘要的新闻列表
-        """
+
+    def summarize_batch(self, news_list):
         if not self.client:
-            return [self._simple_summary(news) for news in news_list]
-
+            return [self._simple_summary(n) for n in news_list]
         print_info(f"正在为 {len(news_list)} 条新闻生成AI摘要...")
-
         results = []
         for i, news in enumerate(news_list, 1):
             logger.info(f"处理进度: {i}/{len(news_list)}")
-            result = self.summarize(news)
-            results.append(result)
-
+            results.append(self.summarize(news))
         return results
 
-    def _simple_summary(self, news: Dict) -> Dict:
-        """
-        生成简单摘要（无API时使用）
 
-        Args:
-            news: 新闻数据
-
-        Returns:
-            包含简单摘要的新闻数据
-        """
-        content = news.get("summary", "") or news.get("content", "")
-
-        # 简单截取前200字作为摘要
-        if len(content) > 200:
-            simple_summary = content[:200] + "..."
-        else:
-            simple_summary = content
-
-        # 简单提取关键词（基于词频）
-        key_points = self._extract_simple_key_points(content)
-
-        news.update({
-            "ai_summary": simple_summary,
-            "key_points": key_points,
-            "importance": "中",
-            "tags": [],
-            "has_ai_summary": False
-        })
-
-        return news
-
-    def _extract_simple_key_points(self, text: str) -> List[str]:
-        """
-        简单提取关键点
-
-        Args:
-            text: 文本内容
-
-        Returns:
-            关键点列表
-        """
-        # 按句子分割
-        sentences = text.replace('。', '.').replace('！', '!').replace('？', '?').split('.')
-
-        # 过滤太短的句子
-        valid_sentences = [s.strip() for s in sentences if len(s.strip()) > 10]
-
-        # 取前3个句子作为关键点
-        return valid_sentences[:3]
-
-    def _parse_response(self, response_text: str) -> Dict:
-        """
-        解析API响应
-
-        Args:
-            response_text: API返回的文本
-
-        Returns:
-            解析后的数据
-        """
-        import json
-        import re
-
-        try:
-            # 尝试直接解析JSON
-            # 先提取JSON部分（可能包含在markdown代码块中）
-            json_match = re.search(r'\{[\s\S]*\}', response_text)
-            if json_match:
-                json_str = json_match.group()
-                return json.loads(json_str)
-
-            # 如果不是JSON格式，使用简单解析
-            return {
-                "summary": response_text[:300],
-                "key_points": [],
-                "importance": "中",
-                "tags": []
-            }
-
-        except json.JSONDecodeError:
-            logger.warning("JSON解析失败，使用文本摘要")
-            return {
-                "summary": response_text[:300],
-                "key_points": [],
-                "importance": "中",
-                "tags": []
-            }
-
-    def generate_report_intro(self, news_count: int, date_str: str) -> str:
-        """
-        生成报告引言
-
-        Args:
-            news_count: 新闻数量
-            date_str: 日期字符串
-
-        Returns:
-            引言文本
-        """
-        if self.client:
-            try:
-                prompt = f"""请为一份包含{news_count}条新闻的{date_str}新闻摘要报告生成一段简短的引言（50-80字）。
-                要求：专业、简洁、概括今日科技热点。"""
-
-                message = self.client.messages.create(
-                    model=config.CLAUDE_MODEL,
-                    max_tokens=200,
-                    temperature=0.7,
-                    messages=[{"role": "user", "content": prompt}]
-                )
-
-                return message.content[0].text
-
-            except Exception as e:
-                logger.error(f"生成引言失败: {e}")
-
-        return f"以下是{date_str}的{news_count}条科技新闻摘要，由AI自动生成。"
-
-
-# 创建全局实例
 summarizer = NewsSummarizer()
