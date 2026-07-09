@@ -4,8 +4,8 @@
 
 ## ✨ 功能特点
 
-- 🔍 **智能抓取**：自动抓取36氪首页热门新闻
-- 🤖 **AI摘要**：使用Claude API生成高质量新闻摘要
+- 🔍 **智能抓取**：自动抓取36氪首页热门新闻，并获取文章正文
+- 🤖 **AI摘要**：支持 Claude / DeepSeek 双API，自动生成智能摘要
 - 📝 **多种格式**：支持Markdown和JSON输出格式
 - 📅 **按日期组织**：自动按日期创建目录结构
 - ⚡ **异步处理**：支持并发抓取，提高效率
@@ -17,7 +17,7 @@
 ### 1. 克隆项目
 
 ```bash
-git clone https://github.com/你的用户名/36kr-news-ai.git
+git clone https://github.com/Huihuihui9/36kr-news-scraper.git
 cd 36kr-news-ai
 ```
 
@@ -39,7 +39,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 4. 配置API Key
+### 4. 配置AI API（二选一）
 
 复制配置文件模板：
 
@@ -157,7 +157,7 @@ OpenAI今日正式发布GPT-5模型，在多项基准测试中表现优异。相
 python main.py [OPTIONS]
 
 Options:
-  --count, -c       抓取新闻数量 (默认: 10)
+  --count, -c       抓取新闻数量 (默认: 5)
   --output, -o      输出目录 (默认: ./output)
   --format, -f      输出格式: markdown/json/both (默认: both)
   --no-summary      不生成AI摘要，仅抓取原文
